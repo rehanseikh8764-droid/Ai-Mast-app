@@ -1,0 +1,7 @@
+{
+  "name": "GK Quiz Video Maker",
+  "description": "Automatic 10+ minute Hindi GK Quiz video generator with AI questions, slide rendering, TTS voiceover, and video rendering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
