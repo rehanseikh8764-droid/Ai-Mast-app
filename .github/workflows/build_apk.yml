@@ -22,7 +22,7 @@ jobs:
       - name: Generate Fixed Keystore for Seamless Updates
         run: |
           keytool -genkeypair -v \
-            -keystore app/debug.keystore \
+            -keystore debug.keystore \
             -alias androiddebugkey \
             -keyalg RSA \
             -keysize 2048 \
