@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">GK Quiz Maker</string>
+    <string name="api_key_label">API Key:</string>
+    <string name="api_key_placeholder">Paste Gemini API Key (AQ. or AIza)</string>
+    <string name="connect_save">Connect / Save</string>
+    <string name="connected_badge">Connected</string>
+    <string name="upload_media">+ Upload Media</string>
+    <string name="create_full_video">Create Full GK Video</string>
+    <string name="copy_label">Copy</string>
+    <string name="copied_toast">Copied!</string>
 </resources>

@@ -1,357 +1,439 @@
 package com.example
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ai.GeminiHelper
 import com.example.model.GenerationState
-import com.example.model.QuizConfig
+import com.example.ui.ApiKeyTopBar
+import com.example.ui.ChatMessageBubble
+import com.example.ui.GenerationStatusBanner
+import com.example.ui.MediaThumbnailCard
+import com.example.ui.StudioOverviewCard
+import com.example.ui.theme.BroadcastGold
+import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.MyApplicationTheme
-import com.example.video.TtsHelper
-import com.example.video.VideoMaker
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import java.io.File
-
-class QuizViewModel : ViewModel() {
-    private val _generationState = MutableStateFlow<GenerationState>(GenerationState.Idle)
-    val generationState: StateFlow<GenerationState> = _generationState.asStateFlow()
-
-    fun startGenerating(context: android.content.Context, config: QuizConfig) {
-        viewModelScope.launch {
-            try {
-                _generationState.value = GenerationState.Progress("Fetching AI Questions from Gemini...", 0.1f)
-                
-                // Step 1: Generate Questions via Gemini
-                val quizResponse = GeminiHelper.generateQuizQuestions(
-                    context = context,
-                    apiKey = config.geminiApiKey,
-                    topic = config.topic,
-                    count = config.numberOfQuestions
-                )
-
-                _generationState.value = GenerationState.Progress("Initializing Text-To-Speech (Hindi)...", 0.3f)
-                val ttsHelper = TtsHelper(context)
-
-                _generationState.value = GenerationState.Progress("Rendering Slides & Merging MP4 Video...", 0.5f)
-                
-                // Step 2 & 3: Render slides and make video
-                val videoFile = VideoMaker.generateQuizVideo(
-                    context = context,
-                    questions = quizResponse.questions,
-                    timerSoundFile = config.timerSoundUri?.let { File(it.path ?: "") },
-                    ttsHelper = ttsHelper,
-                    onProgress = { msg, frac ->
-                        _generationState.value = GenerationState.Progress(msg, 0.3f + (frac * 0.7f))
-                    }
-                )
-
-                ttsHelper.shutdown()
-                _generationState.value = GenerationState.Success(videoFile.absolutePath, quizResponse.questions.size)
-
-            } catch (e: Exception) {
-                _generationState.value = GenerationState.Error(e.localizedMessage ?: "Unknown error occurred during video generation.")
-            }
-        }
-    }
-
-    fun resetState() {
-        _generationState.value = GenerationState.Idle
-    }
-}
+import com.example.ui.theme.StudioCardBorder
+import com.example.ui.theme.StudioCardElevated
+import com.example.ui.theme.StudioNavySurface
+import com.example.ui.theme.StudioObsidian
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    QuizAppScreen()
+                    StudioAppScreen()
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun QuizAppScreen(viewModel: QuizViewModel = viewModel()) {
+fun StudioAppScreen(viewModel: QuizStudioViewModel = viewModel()) {
     val context = LocalContext.current
-    val sharedPrefs = remember { context.getSharedPreferences("QuizPrefs", android.content.Context.MODE_PRIVATE) }
+    val focusManager = LocalFocusManager.current
+    val prefs = remember { context.getSharedPreferences("QuizPrefs", Context.MODE_PRIVATE) }
 
-    var topic by remember { mutableStateOf("Indian History & General Knowledge") }
-    var numQuestions by remember { mutableStateOf("30") }
-    var apiKey by remember { mutableStateOf(sharedPrefs.getString("GEMINI_API_KEY", "") ?: "") }
-    var timerUri by remember { mutableStateOf<Uri?>(null) }
-    var timerFileName by remember { mutableStateOf("No custom timer sound selected") }
-
-    val generationState by viewModel.generationState.collectAsState()
-
-    val audioPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            timerUri = uri
-            val cursor = context.contentResolver.query(uri, null, null, null, null)
-            cursor?.use {
-                if (it.moveToFirst()) {
-                    val nameIdx = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIdx != -1) {
-                        timerFileName = it.getString(nameIdx)
+    val buildConfigKey = remember {
+        BuildConfig.GEMINI_API_KEY
+            .trim()
+            .takeIf { it.isNotBlank() && it != "MY_GEMINI_API_KEY" }
+            .orEmpty()
+    }
+    var savedApiKey by remember {
+        mutableStateOf(
+            run {
+                val lastInjected = prefs.getString("LAST_BUILD_CONFIG_KEY", "")?.trim().orEmpty()
+                val storedUserKey = prefs.getString("GEMINI_API_KEY", "")?.trim().orEmpty()
+                when {
+                    buildConfigKey.isNotBlank() && buildConfigKey != lastInjected -> {
+                        prefs.edit()
+                            .putString("LAST_BUILD_CONFIG_KEY", buildConfigKey)
+                            .putString("GEMINI_API_KEY", buildConfigKey)
+                            .apply()
+                        buildConfigKey
                     }
+                    storedUserKey.isNotBlank() -> storedUserKey
+                    else -> buildConfigKey
                 }
             }
+        )
+    }
+    var apiKeyInput by remember { mutableStateOf(savedApiKey) }
+    val isConnected = savedApiKey.isNotBlank() && apiKeyInput.trim() == savedApiKey
+
+    var chatInput by remember { mutableStateOf("") }
+
+    val messages by viewModel.messages.collectAsStateWithLifecycle()
+    val generationState by viewModel.generationState.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size)
+        }
+    }
+
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            viewModel.addUploadedDocuments(context, savedApiKey, uris)
+            Toast.makeText(context, "${uris.size} media file(s) attached", Toast.LENGTH_SHORT).show()
         }
     }
 
     Scaffold(
+        containerColor = StudioObsidian,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = { Text("GK Quiz Video Maker (10+ Min)", fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+            ApiKeyTopBar(
+                apiKeyInput = apiKeyInput,
+                isConnected = isConnected,
+                onApiKeyChange = { apiKeyInput = it },
+                onClearKey = {
+                    apiKeyInput = ""
+                    savedApiKey = ""
+                    prefs.edit().remove("GEMINI_API_KEY").apply()
+                    Toast.makeText(context, "Old API Key removed", Toast.LENGTH_SHORT).show()
+                },
+                onConnectSave = {
+                    val trimmed = apiKeyInput.trim()
+                    if (trimmed.isBlank()) {
+                        Toast.makeText(context, "Please paste a valid Gemini API Key", Toast.LENGTH_SHORT).show()
+                    } else {
+                        prefs.edit().putString("GEMINI_API_KEY", trimmed).apply()
+                        savedApiKey = trimmed
+                        apiKeyInput = trimmed
+                        focusManager.clearFocus()
+                        Toast.makeText(context, "Connected! New API Key saved.", Toast.LENGTH_SHORT).show()
+                    }
+                }
             )
+        },
+        bottomBar = {
+            Surface(
+                color = StudioNavySurface,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Pending attachment thumbnail tray
+                    if (viewModel.pendingAttachments.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            viewModel.pendingAttachments.forEach { att ->
+                                MediaThumbnailCard(
+                                    attachment = att,
+                                    videoThumb = viewModel.getCachedVideoThumbnail(att.uri),
+                                    showRole = true,
+                                    onCycleRole = { viewModel.cycleAttachmentRole(att.id) },
+                                    onRemove = { viewModel.removePendingAttachment(att.id) },
+                                    onAnalyzeNow = {
+                                        viewModel.analyzeReferenceMedia(context, savedApiKey, att)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Dedicated Action Strip: + Upload Media & Create Full GK Video
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                mediaPickerLauncher.launch(arrayOf("image/*", "video/*", "audio/*"))
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("upload_media_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddPhotoAlternate,
+                                contentDescription = "Upload Media",
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "+ Upload Media",
+                                color = ElectricCyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+
+                        // Target Question Count toggle pill (30 Qs = 10+ Min Full HD)
+                        Surface(
+                            onClick = {
+                                viewModel.targetQuestionCount = when (viewModel.targetQuestionCount) {
+                                    30 -> 35
+                                    35 -> 10
+                                    else -> 30
+                                }
+                            },
+                            color = StudioCardElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, StudioCardBorder),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 9.dp)
+                            ) {
+                                Text(
+                                    text = if (viewModel.targetQuestionCount >= 30) {
+                                        "${viewModel.targetQuestionCount} Qs\n10+ Min"
+                                    } else {
+                                        "${viewModel.targetQuestionCount} Qs\nQuick"
+                                    },
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                focusManager.clearFocus()
+                                viewModel.startFullVideoGeneration(context, savedApiKey)
+                            },
+                            enabled = generationState !is GenerationState.Progress,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BroadcastGold,
+                                contentColor = StudioObsidian
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("create_video_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MovieCreation,
+                                contentDescription = "Create Full GK Video",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "🎬 Create Full GK Video",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Chat Input Composer
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = chatInput,
+                            onValueChange = { chatInput = it },
+                            placeholder = {
+                                Text(
+                                    "Ask AI (e.g. 'hello' or 'Google se 10 GK question do')...",
+                                    fontSize = 13.sp,
+                                    maxLines = 1
+                                )
+                            },
+                            maxLines = 3,
+                            shape = RoundedCornerShape(14.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    val msg = chatInput
+                                    chatInput = ""
+                                    viewModel.sendUserMessage(context, savedApiKey, msg)
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chat_input")
+                        )
+                        IconButton(
+                            onClick = {
+                                val msg = chatInput
+                                chatInput = ""
+                                focusManager.clearFocus()
+                                viewModel.sendUserMessage(context, savedApiKey, msg)
+                            },
+                            enabled = !viewModel.isChatBusy && (chatInput.isNotBlank() || viewModel.pendingAttachments.isNotEmpty()),
+                            modifier = Modifier
+                                .size(50.dp)
+                                .background(
+                                    color = if (!viewModel.isChatBusy && (chatInput.isNotBlank() || viewModel.pendingAttachments.isNotEmpty())) {
+                                        ElectricCyan
+                                    } else {
+                                        StudioCardElevated
+                                    },
+                                    shape = CircleShape
+                                )
+                                .testTag("send_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send message",
+                                tint = if (!viewModel.isChatBusy && (chatInput.isNotBlank() || viewModel.pendingAttachments.isNotEmpty())) {
+                                    StudioObsidian
+                                } else {
+                                    Color.Gray
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
-    ) { padding ->
-        Box(
+    ) { innerPadding ->
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(innerPadding)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.surface,
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        )
+                        listOf(StudioObsidian, Color(0xFF0E162B), StudioObsidian)
                     )
                 )
         ) {
-            when (val state = generationState) {
-                is GenerationState.Idle -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(20.dp)
-                    ) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text("💡 Fully Automated Video Maker", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    "Generates Full HD (1920x1080) Hindi GK Quiz videos with AI questions, slide graphics, Hindi TTS voiceover, and saves directly to Movies/GKQuizVideos.",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
+            GenerationStatusBanner(
+                state = generationState,
+                onPlayVideo = { uri ->
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "video/mp4")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    try {
+                        context.startActivity(intent)
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "No video player app found on device", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDismiss = { viewModel.resetGenerationState() }
+            )
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)
+            ) {
+                item(key = "studio_overview") {
+                    StudioOverviewCard(
+                        styleProfile = viewModel.styleProfile,
+                        studioMedia = viewModel.studioMedia,
+                        cachedQuestionsCount = viewModel.cachedChatQuestions.size,
+                        onQuickPrompt = { prompt ->
+                            viewModel.sendUserMessage(context, savedApiKey, prompt)
+                        },
+                        onRemoveStudioMedia = { id ->
+                            viewModel.removeStudioMedia(id)
                         }
+                    )
+                }
 
-                        // API Key Input
-                        OutlinedTextField(
-                            value = apiKey,
-                            onValueChange = {
-                                apiKey = it
-                                sharedPrefs.edit().putString("GEMINI_API_KEY", it).apply()
-                            },
-                            label = { Text("Gemini API Key (Optional / Built-in)") },
-                            leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
+                items(items = messages, key = { it.id }) { msg ->
+                    ChatMessageBubble(
+                        message = msg,
+                        getVideoThumbnail = { uri -> viewModel.getCachedVideoThumbnail(uri) }
+                    )
+                }
 
-                        // Topic Input
-                        OutlinedTextField(
-                            value = topic,
-                            onValueChange = { topic = it },
-                            label = { Text("Quiz Topic (e.g., Indian History in Hindi)") },
-                            leadingIcon = { Icon(Icons.Default.Topic, contentDescription = null) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        // Number of Questions
-                        OutlinedTextField(
-                            value = numQuestions,
-                            onValueChange = { numQuestions = it },
-                            label = { Text("Number of Questions (Default: 30 for 10+ min)") },
-                            leadingIcon = { Icon(Icons.Default.FormatListNumbered, contentDescription = null) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-
-                        // Timer Sound Picker
-                        OutlinedCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { audioPickerLauncher.launch("audio/*") }
+                if (viewModel.isChatBusy) {
+                    item(key = "chat_loading") {
+                        Surface(
+                            color = StudioCardElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, StudioCardBorder)
                         ) {
                             Row(
-                                modifier = Modifier.padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.AudioFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(modifier = Modifier.width(16.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Timer Sound (MP3/WAV)", fontWeight = FontWeight.Bold)
-                                    Text(timerFileName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Icon(Icons.Default.ChevronRight, contentDescription = null)
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // Generate Button
-                        Button(
-                            onClick = {
-                                val count = numQuestions.toIntOrNull() ?: 30
-                                val config = QuizConfig(
-                                    topic = topic,
-                                    numberOfQuestions = count,
-                                    timerSoundUri = timerUri,
-                                    geminiApiKey = apiKey
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = ElectricCyan
                                 )
-                                viewModel.startGenerating(context, config)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(56.dp),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Icon(Icons.Default.VideoCall, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Generate Full Video (1920x1080 MP4)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                is GenerationState.Progress -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        CircularProgressIndicator(
-                            progress = { state.progressFraction },
-                            modifier = Modifier.size(100.dp),
-                            strokeWidth = 8.dp
-                        )
-                        Spacer(modifier = Modifier.height(32.dp))
-                        Text(state.stepMessage, fontWeight = FontWeight.Bold, fontSize = 18.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        Spacer(modifier = Modifier.height(16.dp))
-                        LinearProgressIndicator(
-                            progress = { state.progressFraction },
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
-                        )
-                    }
-                }
-
-                is GenerationState.Success -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(96.dp))
-                        Spacer(modifier = Modifier.height(24.dp))
-                        Text("Video Generated Successfully!", fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Total Questions: ${state.totalQuestions}", style = MaterialTheme.typography.bodyLarge)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("Saved to Movies/GKQuizVideos", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(32.dp))
-
-                        Button(
-                            onClick = {
-                                val file = File(state.videoPath)
-                                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(uri, "video/mp4")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                try {
-                                    context.startActivity(intent)
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "No video player found", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().height(50.dp)
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Play Video")
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        OutlinedButton(
-                            onClick = { viewModel.resetState() },
-                            modifier = Modifier.fillMaxWidth().height(50.dp)
-                        ) {
-                            Text("Create Another Video")
-                        }
-                    }
-                }
-
-                is GenerationState.Error -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(Icons.Default.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(80.dp))
-                        Spacer(modifier = Modifier.height(24.dp))
-                        Text("Generation Failed", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = MaterialTheme.colorScheme.error)
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(state.errorMessage, style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        Spacer(modifier = Modifier.height(32.dp))
-
-                        Button(
-                            onClick = { viewModel.resetState() },
-                            modifier = Modifier.fillMaxWidth().height(50.dp)
-                        ) {
-                            Text("Try Again")
+                                Text(
+                                    text = viewModel.chatStatusText.ifBlank { "Gemini 2.5 Flash thinking..." },
+                                    fontSize = 13.sp,
+                                    color = ElectricCyan
+                                )
+                            }
                         }
                     }
                 }
