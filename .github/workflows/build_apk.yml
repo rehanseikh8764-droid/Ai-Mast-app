@@ -19,6 +19,9 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Remove duplicate webp launcher icons
+        run: find app/src/main/res -name "ic_launcher*.webp" -delete
+
       - name: Generate Fixed Keystore for Seamless Updates
         run: |
           keytool -genkeypair -v \
